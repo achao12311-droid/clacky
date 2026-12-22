@@ -27,6 +27,7 @@ class Clacky:
         self._down: set[str] = set()
         self._listener: keyboard.Listener | None = None
         self.on_toggle: Callable[[bool], None] | None = None
+        self.on_key: Callable[[], None] | None = None  # fired on every audible key press
         self.listener_error: str | None = None
         self.load_profile(settings.profile)
 
@@ -124,6 +125,8 @@ class Clacky:
         if not self.settings.enabled or (repeat and not self.settings.repeat):
             return
         self.play(keymap.category(key), pan=keymap.position(key), tone=keymap.key_tone(key))
+        if self.on_key:
+            self.on_key()
 
     def _on_release(self, key):
         kid = keymap.key_id(key)

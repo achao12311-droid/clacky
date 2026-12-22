@@ -18,6 +18,7 @@ Can't afford a $200 custom board? Get the *thock* anyway. Clacky runs in the bac
   - every key has its own slight tone, plus random variation so it never sounds robotic
   - holding a key doesn't machine-gun clicks (unless you turn that on)
 - **Volume, pitch and randomness controls**
+- **Smooth, modern UI:** rounded dark theme, a light that glows on every keystroke, and sounds load in the background so the window never freezes
 - **Global mute hotkey:** `Ctrl + Alt + K`
 - **No audio files bundled:** every built-in sound is synthesized live with code, so the sounds are 100% original and free to use.
 
@@ -121,7 +122,7 @@ Sounds are pre-rendered in several variations when you pick a profile. At play t
 ```
 clacky/
 ├── __main__.py   entry point (python -m clacky)
-├── gui.py        Tkinter window
+├── gui.py        CustomTkinter window
 ├── core.py       keyboard listener + playback logic
 ├── engine.py     low-latency polyphonic mixer (sounddevice)
 ├── synth.py      sound synthesis + built-in presets

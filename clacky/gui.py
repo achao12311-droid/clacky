@@ -1,4 +1,4 @@
-"""Tkinter settings window."""
+"""Settings window, built with CustomTkinter for smooth, rounded widgets."""
 
 from __future__ import annotations
 
@@ -10,19 +10,23 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
 
 from . import packs
 from .config import PACKS_DIR, Settings
 from .core import TOGGLE_HINT, Clacky
 from .synth import PRESETS, SwitchProfile
 
-BG = "#1e1f24"
-PANEL = "#272830"
-FG = "#e8e8ec"
-MUTED = "#9a9cab"
+BG = "#16171b"
+CARD = "#212228"
+CARD_HI = "#2b2c34"
+FG = "#ececf1"
+MUTED = "#9093a3"
 ACCENT = "#ffb347"
-OFF = "#5a5c68"
+ACCENT_HI = "#ffc977"
+ACCENT_DIM = "#3a3226"
 
 # (field, label, min, max, format)
 DESIGNER_FIELDS = [
@@ -30,7 +34,7 @@ DESIGNER_FIELDS = [
     ("click_freq", "Click pitch (Hz)", 1500, 7000, "{:.0f}"),
     ("bump", "Tactile bump", 0, 1, "{:.0%}"),
     ("body", "Thock amount", 0, 1, "{:.0%}"),
-    ("body_freq", "Thock pitch (Hz) — lower = deeper", 120, 900, "{:.0f}"),
+    ("body_freq", "Thock pitch (Hz), lower = deeper", 120, 900, "{:.0f}"),
     ("body_decay", "Thock length (s)", 0.01, 0.1, "{:.3f}"),
     ("brightness", "Brightness", 0, 1, "{:.0%}"),
     ("noise", "Plastic clack", 0, 1, "{:.0%}"),
@@ -52,22 +56,31 @@ def open_folder(path: Path):
         subprocess.Popen(["xdg-open", str(path)])
 
 
+def _mix(c1: str, c2: str, t: float) -> str:
+    """Blend two #rrggbb colours (t=0 -> c1, t=1 -> c2)."""
+    a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(a, b))
+
+
+def _font(size=13, weight="normal"):
+    return ctk.CTkFont(family="Segoe UI", size=size, weight=weight)
+
+
 class App:
     def __init__(self):
         self.settings = Settings.load()
-        if sys.platform == "win32":  # crisp text on high-DPI screens
-            try:
-                import ctypes
-                ctypes.windll.shcore.SetProcessDpiAwareness(1)
-            except Exception:
-                pass
-        self.root = tk.Tk()
-        self.root.title("Clacky — mechanical keyboard sounds")
-        self.root.configure(bg=BG)
-        self.root.minsize(520, 600)
+        ctk.set_appearance_mode("dark")
+        self.root = ctk.CTk(fg_color=BG)
+        self.root.title("Clacky: mechanical keyboard sounds")
+        self.root.geometry("580x760")
+        self.root.minsize(520, 640)
+        self.root.attributes("-alpha", 0.0)  # faded in once built
         self._events: queue.Queue = queue.Queue()
         self._save_job = None
-        self._style()
+        self._glow = 0.0
+        self._glow_job = None
+        self._loading = 0
 
         try:
             self.clacky = Clacky(self.settings)
@@ -75,214 +88,229 @@ class App:
             messagebox.showerror("Clacky", f"Could not open an audio device:\n{e}")
             raise SystemExit(1)
         self.clacky.on_toggle = lambda on: self._events.put(("toggle", on))
+        self.clacky.on_key = lambda: self._events.put(("key", None))
         self.clacky.start()
 
         self._build()
         self._refresh_profiles()
         self._update_toggle()
         if self.clacky.listener_error:
-            self.status.set(f"Keyboard listener failed: {self.clacky.listener_error}")
+            self._status(f"Keyboard listener failed: {self.clacky.listener_error}")
         self.root.protocol("WM_DELETE_WINDOW", self._quit)
-        self.root.after(100, self._poll)
+        self.root.after(30, self._poll)
+        self.root.after(60, self._fade_in)
 
-    # ------------------------------------------------------------ styling
+    # ------------------------------------------------------------ building blocks
 
-    def _style(self):
-        s = ttk.Style(self.root)
-        s.theme_use("clam")
-        s.configure(".", background=BG, foreground=FG, fieldbackground=PANEL,
-                    bordercolor=PANEL, lightcolor=PANEL, darkcolor=PANEL, font=("Segoe UI", 10))
-        s.configure("TNotebook", background=BG, borderwidth=0)
-        s.configure("TNotebook.Tab", background=PANEL, foreground=MUTED, padding=(14, 6))
-        s.map("TNotebook.Tab", background=[("selected", BG)], foreground=[("selected", ACCENT)])
-        s.configure("TFrame", background=BG)
-        s.configure("Panel.TFrame", background=PANEL)
-        s.configure("TLabel", background=BG, foreground=FG)
-        s.configure("Muted.TLabel", foreground=MUTED)
-        s.configure("Title.TLabel", font=("Segoe UI", 20, "bold"), foreground=ACCENT)
-        s.configure("TCheckbutton", background=BG, foreground=FG)
-        s.map("TCheckbutton", background=[("active", BG)])
-        s.configure("TButton", background=PANEL, foreground=FG, padding=(10, 5))
-        s.map("TButton", background=[("active", "#34353f")])
-        s.configure("Accent.TButton", background=ACCENT, foreground="#1e1f24")
-        s.map("Accent.TButton", background=[("active", "#ffc56e")])
-        s.configure("Horizontal.TScale", background=ACCENT, troughcolor=PANEL,
-                    bordercolor=PANEL, lightcolor=ACCENT, darkcolor="#d98f2b")
-        s.map("Horizontal.TScale", background=[("active", "#ffc56e")])
-        s.configure("TCombobox", foreground=FG, arrowcolor=FG, padding=4)
-        s.map("TCombobox",
-              fieldbackground=[("readonly", PANEL)], background=[("readonly", PANEL)],
-              foreground=[("readonly", FG)], selectbackground=[("readonly", PANEL)],
-              selectforeground=[("readonly", FG)])
-        s.configure("Vertical.TScrollbar", background=OFF, troughcolor=PANEL,
-                    bordercolor=PANEL, arrowcolor=FG, lightcolor=OFF, darkcolor=OFF)
-        s.configure("TEntry", foreground=FG, insertcolor=FG, padding=4)
-        self.root.option_add("*TCombobox*Listbox.background", PANEL)
-        self.root.option_add("*TCombobox*Listbox.foreground", FG)
+    def _card(self, parent, **kw):
+        f = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=14)
+        f.pack(fill="x", pady=(0, 10), **kw)
+        return f
+
+    def _button(self, parent, text, command, primary=False, **kw):
+        return ctk.CTkButton(
+            parent, text=text, command=command, corner_radius=10, height=34,
+            font=_font(13, "bold" if primary else "normal"),
+            fg_color=ACCENT if primary else CARD_HI,
+            hover_color=ACCENT_HI if primary else "#363743",
+            text_color=BG if primary else FG, **kw)
+
+    def _slider(self, parent, label, value, lo, hi, fmt, on_change=None, on_release=None):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(8, 2))
+        top = ctk.CTkFrame(row, fg_color="transparent")
+        top.pack(fill="x")
+        ctk.CTkLabel(top, text=label, font=_font(13), text_color=FG).pack(side="left")
+        val = ctk.CTkLabel(top, text="", font=_font(12), text_color=MUTED)
+        val.pack(side="right")
+        var = tk.DoubleVar(value=value)
+        # the label follows the variable, so it also updates when code sets it
+        var.trace_add("write", lambda *_: val.configure(text=fmt.format(var.get())))
+
+        def changed(v):
+            if on_change:
+                on_change(float(v))
+
+        s = ctk.CTkSlider(row, from_=lo, to=hi, variable=var, command=changed, height=18,
+                          progress_color=ACCENT, button_color=ACCENT,
+                          button_hover_color=ACCENT_HI, fg_color=CARD_HI)
+        s.pack(fill="x", pady=(4, 0))
+        if on_release:
+            s.bind("<ButtonRelease-1>", lambda _e: on_release())
+        val.configure(text=fmt.format(value))
+        return var
+
+    def _switch(self, parent, text, value, command):
+        var = tk.BooleanVar(value=value)
+        sw = ctk.CTkSwitch(parent, text=text, variable=var, font=_font(13),
+                           progress_color=ACCENT, button_color=FG,
+                           button_hover_color="#ffffff", fg_color=CARD_HI,
+                           command=lambda: command(var.get()))
+        return sw, var
 
     # ------------------------------------------------------------ layout
 
     def _build(self):
-        head = ttk.Frame(self.root, padding=(16, 14, 16, 6))
-        head.pack(fill="x")
-        ttk.Label(head, text="Clacky", style="Title.TLabel").pack(side="left")
-        self.toggle_btn = tk.Button(head, text="ON", width=6, relief="flat", bd=0,
-                                    font=("Segoe UI", 12, "bold"), command=self._toggle,
-                                    cursor="hand2")
-        self.toggle_btn.pack(side="right")
-        ttk.Label(head, text=f"{TOGGLE_HINT} toggles anywhere  ", style="Muted.TLabel").pack(side="right")
+        head = ctk.CTkFrame(self.root, fg_color="transparent")
+        head.pack(fill="x", padx=20, pady=(18, 6))
 
-        nb = ttk.Notebook(self.root)
-        nb.pack(fill="both", expand=True, padx=12, pady=6)
-        nb.add(self._sound_tab(nb), text="Sound")
-        nb.add(self._designer_tab(nb), text="Switch Designer")
-        nb.add(self._packs_tab(nb), text="Sound Packs")
+        title = ctk.CTkFrame(head, fg_color="transparent")
+        title.pack(side="left")
+        row = ctk.CTkFrame(title, fg_color="transparent")
+        row.pack(anchor="w")
+        ctk.CTkLabel(row, text="Clacky", font=_font(28, "bold"),
+                     text_color=ACCENT).pack(side="left")
+        # a little light that glows on every keystroke
+        self.dot = ctk.CTkFrame(row, width=12, height=12, corner_radius=6, fg_color=CARD_HI)
+        self.dot.pack(side="left", padx=(10, 0), pady=(6, 0))
+        ctk.CTkLabel(title, text="mechanical keyboard sounds for any keyboard",
+                     font=_font(12), text_color=MUTED).pack(anchor="w")
 
-        self.status = tk.StringVar(value="Listening to your keyboard. Type anywhere!")
-        ttk.Label(self.root, textvariable=self.status, style="Muted.TLabel",
-                  padding=(16, 4, 16, 10)).pack(fill="x")
+        right = ctk.CTkFrame(head, fg_color="transparent")
+        right.pack(side="right")
+        self.on_var = tk.BooleanVar(value=self.settings.enabled)
+        self.on_switch = ctk.CTkSwitch(
+            right, text="Sound on", variable=self.on_var, command=self._toggle,
+            font=_font(14, "bold"), switch_width=52, switch_height=26,
+            progress_color=ACCENT, button_color=FG, button_hover_color="#ffffff",
+            fg_color=CARD_HI)
+        self.on_switch.pack(anchor="e")
+        ctk.CTkLabel(right, text=f"{TOGGLE_HINT} toggles anywhere", font=_font(11),
+                     text_color=MUTED).pack(anchor="e", pady=(2, 0))
 
-    def _slider(self, parent, label, var, lo, hi, fmt, on_change=None, on_release=None):
-        row = ttk.Frame(parent)
-        row.pack(fill="x", pady=3)
-        top = ttk.Frame(row)
-        top.pack(fill="x")
-        ttk.Label(top, text=label).pack(side="left")
-        val = ttk.Label(top, style="Muted.TLabel")
-        val.pack(side="right")
+        tabs = ctk.CTkTabview(
+            self.root, fg_color="transparent", corner_radius=14,
+            segmented_button_fg_color=CARD, segmented_button_selected_color="#4a3a22",
+            segmented_button_selected_hover_color="#584529",
+            segmented_button_unselected_color=CARD,
+            segmented_button_unselected_hover_color=CARD_HI,
+            text_color=FG, anchor="w")
+        tabs.pack(fill="both", expand=True, padx=14, pady=(0, 0))
+        tabs._segmented_button.configure(font=_font(13, "bold"), height=34, corner_radius=10)
+        self._sound_tab(tabs.add("Sound"))
+        self._designer_tab(tabs.add("Switch Designer"))
+        self._packs_tab(tabs.add("Sound Packs"))
+        self.tabs = tabs
 
-        def changed(*_):
-            val.configure(text=fmt.format(var.get()))
-            if on_change:
-                on_change(var.get())
-        sc = ttk.Scale(row, from_=lo, to=hi, variable=var, command=changed)
-        sc.pack(fill="x")
-        if on_release:
-            sc.bind("<ButtonRelease-1>", lambda _e: on_release())
-        changed()
-        return sc
+        self.status_var = tk.StringVar(value="Listening to your keyboard. Type anywhere!")
+        ctk.CTkLabel(self.root, textvariable=self.status_var, font=_font(12),
+                     text_color=MUTED, anchor="w").pack(fill="x", padx=22, pady=(0, 12))
 
-    def _sound_tab(self, nb):
-        f = ttk.Frame(nb, padding=14)
+    def _sound_tab(self, tab):
         s = self.settings
-
-        ttk.Label(f, text="Sound profile").pack(anchor="w")
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(2, 12))
+        c = self._card(tab)
+        ctk.CTkLabel(c, text="Sound profile", font=_font(13, "bold"),
+                     text_color=FG).pack(anchor="w", padx=16, pady=(14, 6))
+        row = ctk.CTkFrame(c, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=(0, 16))
         self.profile_var = tk.StringVar()
-        self.profile_box = ttk.Combobox(row, textvariable=self.profile_var, state="readonly")
-        self.profile_box.pack(side="left", fill="x", expand=True)
-        self.profile_box.bind("<<ComboboxSelected>>", lambda _e: self._choose_profile())
-        ttk.Button(row, text="▶ Preview", style="Accent.TButton",
-                   command=lambda: self.clacky.preview()).pack(side="left", padx=(8, 0))
+        self.profile_menu = ctk.CTkOptionMenu(
+            row, variable=self.profile_var, values=["…"], command=lambda _v: self._choose_profile(),
+            height=36, corner_radius=10, font=_font(13), dropdown_font=_font(13),
+            fg_color=CARD_HI, button_color=CARD_HI, button_hover_color="#363743",
+            dropdown_fg_color=CARD, dropdown_hover_color=CARD_HI, text_color=FG,
+            dynamic_resizing=False)
+        self.profile_menu.pack(side="left", fill="x", expand=True)
+        self._button(row, "▶  Preview", lambda: self.clacky.preview(), primary=True,
+                     width=110).pack(side="left", padx=(10, 0))
 
-        self.vol = tk.DoubleVar(value=s.volume)
-        self._slider(f, "Volume", self.vol, 0, 1, "{:.0%}",
+        c = self._card(tab)
+        self._slider(c, "Volume", s.volume, 0, 1, "{:.0%}",
                      lambda v: (self.clacky.set_volume(v), self._save_soon()))
-        self.pitch = tk.DoubleVar(value=s.pitch)
-        self._slider(f, "Pitch (semitones)", self.pitch, -12, 12, "{:+.1f}",
+        self._slider(c, "Pitch (semitones)", s.pitch, -12, 12, "{:+.1f}",
                      lambda v: (setattr(s, "pitch", v), self._save_soon()))
-        self.pvar = tk.DoubleVar(value=s.pitch_variation)
-        self._slider(f, "Pitch randomness", self.pvar, 0, 1, "{:.0%}",
+        self._slider(c, "Pitch randomness", s.pitch_variation, 0, 1, "{:.0%}",
                      lambda v: (setattr(s, "pitch_variation", v), self._save_soon()))
-        self.vvar = tk.DoubleVar(value=s.volume_variation)
-        self._slider(f, "Loudness randomness", self.vvar, 0, 1, "{:.0%}",
+        self._slider(c, "Loudness randomness", s.volume_variation, 0, 1, "{:.0%}",
                      lambda v: (setattr(s, "volume_variation", v), self._save_soon()))
+        c.winfo_children()[0].pack_configure(pady=(14, 2))
+        c.winfo_children()[-1].pack_configure(pady=(8, 16))
 
-        opts = ttk.Frame(f)
-        opts.pack(fill="x", pady=(12, 4))
+        c = self._card(tab)
         for attr, text in [("key_release", "Play key-release sounds"),
                            ("stereo", "Stereo: sound comes from where the key is"),
                            ("repeat", "Keep clicking while a key is held down")]:
-            v = tk.BooleanVar(value=getattr(s, attr))
-            ttk.Checkbutton(opts, text=text, variable=v,
-                            command=lambda a=attr, v=v: (setattr(s, a, v.get()), self._save_soon())
-                            ).pack(anchor="w", pady=1)
+            sw, _ = self._switch(c, text, getattr(s, attr),
+                                 lambda v, a=attr: (setattr(s, a, v), self._save_soon()))
+            sw.pack(anchor="w", padx=16, pady=7)
+        c.winfo_children()[0].pack_configure(pady=(14, 7))
+        c.winfo_children()[-1].pack_configure(pady=(7, 14))
 
-        ttk.Label(f, text="Try it out:", style="Muted.TLabel").pack(anchor="w", pady=(14, 2))
-        t = tk.Text(f, height=4, bg=PANEL, fg=FG, insertbackground=ACCENT, relief="flat",
-                    font=("Consolas", 11), padx=8, pady=6, wrap="word")
+        t = ctk.CTkTextbox(tab, height=80, corner_radius=14, fg_color=CARD,
+                           text_color=FG, font=ctk.CTkFont(family="Consolas", size=14),
+                           border_spacing=10, wrap="word")
         t.pack(fill="both", expand=True)
-        t.insert("1.0", "The quick brown fox jumps over the lazy dog. ")
-        return f
+        t.insert("1.0", "Try it out: type here, or anywhere else…")
 
-    def _designer_tab(self, nb):
-        f = ttk.Frame(nb, padding=14)
-        ttk.Label(f, text="Build your own switch. Release a slider to hear it.",
-                  style="Muted.TLabel").pack(anchor="w")
+    def _designer_tab(self, tab):
+        ctk.CTkLabel(tab, text="Build your own switch. Let go of a slider to hear it.",
+                     font=_font(12), text_color=MUTED).pack(anchor="w", padx=4, pady=(0, 6))
 
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(6, 8))
-        ttk.Label(row, text="Start from").pack(side="left")
+        top = self._card(tab)
+        row = ctk.CTkFrame(top, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=12)
+        ctk.CTkLabel(row, text="Start from", font=_font(13)).pack(side="left", padx=(4, 8))
         self.base_var = tk.StringVar(value=next(iter(PRESETS)))
-        self.base_box = ttk.Combobox(row, textvariable=self.base_var, state="readonly", width=22)
-        self.base_box.pack(side="left", padx=6)
-        ttk.Button(row, text="Load", command=self._designer_load).pack(side="left")
-        ttk.Button(row, text="🎲 Randomize", command=self._designer_random).pack(side="left", padx=6)
+        self.base_menu = ctk.CTkOptionMenu(
+            row, variable=self.base_var, values=list(PRESETS), width=170, height=34,
+            corner_radius=10, font=_font(13), dropdown_font=_font(13), fg_color=CARD_HI,
+            button_color=CARD_HI, button_hover_color="#363743", dropdown_fg_color=CARD,
+            dropdown_hover_color=CARD_HI, text_color=FG, dynamic_resizing=False)
+        self.base_menu.pack(side="left")
+        self._button(row, "Load", self._designer_load, width=70).pack(side="left", padx=8)
+        self._button(row, "🎲 Randomize", self._designer_random, width=110).pack(side="left")
 
-        bottom = ttk.Frame(f)
+        bottom = ctk.CTkFrame(tab, fg_color="transparent")
         bottom.pack(side="bottom", fill="x", pady=(10, 0))
+        self.dname = tk.StringVar(value="My Switch")
+        ctk.CTkEntry(bottom, textvariable=self.dname, height=34, corner_radius=10, width=180,
+                     fg_color=CARD, border_color=CARD_HI, font=_font(13),
+                     placeholder_text="Name your switch").pack(side="left")
+        self._button(bottom, "Save & use", self._designer_save, primary=True,
+                     width=110).pack(side="left", padx=8)
+        self._button(bottom, "Delete", self._designer_delete, width=80).pack(side="left")
 
-        holder = ttk.Frame(f)
-        holder.pack(fill="both", expand=True)
-        canvas = tk.Canvas(holder, bg=BG, highlightthickness=0, height=300, width=400)
-        sb = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
-        win = canvas.create_window((0, 0), window=inner, anchor="nw")
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(win, width=e.width))
-        canvas.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        canvas.pack(side="left", fill="both", expand=True, padx=(0, 8))
-        canvas.bind("<Enter>", lambda _e: canvas.bind_all(
-            "<MouseWheel>", lambda e: canvas.yview_scroll(int(-e.delta / 120), "units")))
-        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
-
+        scroll = ctk.CTkScrollableFrame(tab, fg_color=CARD, corner_radius=14,
+                                        scrollbar_button_color=CARD_HI,
+                                        scrollbar_button_hover_color="#3c3d48")
+        scroll.pack(fill="both", expand=True)
         self.dvars: dict[str, tk.DoubleVar] = {}
         start = PRESETS[self.base_var.get()]
         for name, label, lo, hi, fmt in DESIGNER_FIELDS:
-            v = tk.DoubleVar(value=getattr(start, name))
-            self.dvars[name] = v
-            self._slider(inner, label, v, lo, hi, fmt, on_release=self._designer_audition)
+            self.dvars[name] = self._slider(scroll, label, getattr(start, name), lo, hi, fmt,
+                                            on_release=self._designer_audition)
+        scroll.winfo_children()[-1].pack_configure(pady=(8, 14))
 
-        ttk.Label(bottom, text="Name").pack(side="left")
-        self.dname = tk.StringVar(value="My Switch")
-        ttk.Entry(bottom, textvariable=self.dname, width=18).pack(side="left", padx=6)
-        ttk.Button(bottom, text="Save & use", style="Accent.TButton",
-                   command=self._designer_save).pack(side="left")
-        ttk.Button(bottom, text="Delete", command=self._designer_delete).pack(side="left", padx=6)
-        return f
-
-    def _packs_tab(self, nb):
-        f = ttk.Frame(nb, padding=14)
-        info = ttk.Label(f, justify="left", wraplength=440, text=(
-            "Use your own recordings! A sound pack is a folder of WAV files.\n"
-            "Put press sounds in key/ (and optionally space/, enter/, backspace/, mod/). "
-            "Files starting with \"up\" are key-release sounds. "
-            "A flat folder of WAVs works too.\n\n"
+    def _packs_tab(self, tab):
+        c = self._card(tab)
+        info = ctk.CTkLabel(c, justify="left", anchor="w", font=_font(12), text_color=MUTED,
+                            wraplength=460, text=(
+            "Use your own recordings! A sound pack is a folder of WAV files. Put press "
+            "sounds in key/ (and optionally space/, enter/, backspace/, mod/). Files "
+            "starting with \"up\" are key-release sounds. A flat folder of WAVs works too.\n\n"
             "Tip: export a built-in sound as a pack to get a ready-made template, "
             "then swap in your own files."))
-        info.pack(fill="x", anchor="w")
-        info.bind("<Configure>", lambda e: info.configure(wraplength=e.width - 4))
+        info.pack(fill="x", padx=16, pady=14)
+        # CTk scales wraplength by the DPI factor, so undo that for the real pixel width
+        c.bind("<Configure>", lambda e: info.configure(wraplength=max(
+            200, (e.width - 40) / ctk.ScalingTracker.get_widget_scaling(c))))
 
-        self.pack_list = tk.Listbox(f, bg=PANEL, fg=FG, relief="flat", height=8,
-                                    selectbackground=ACCENT, selectforeground=BG,
-                                    highlightthickness=0, font=("Segoe UI", 10))
-        self.pack_list.pack(fill="both", expand=True, pady=10)
+        btns2 = ctk.CTkFrame(tab, fg_color="transparent")
+        btns2.pack(side="bottom", fill="x", pady=(8, 0))
+        self._button(btns2, "Export current sound as pack…", self._pack_export).pack(side="left")
+        self._button(btns2, "Open packs folder",
+                     lambda: open_folder(PACKS_DIR)).pack(side="left", padx=8)
+        btns = ctk.CTkFrame(tab, fg_color="transparent")
+        btns.pack(side="bottom", fill="x", pady=(10, 0))
+        self._button(btns, "Use selected", self._pack_use, primary=True).pack(side="left")
+        self._button(btns, "Add pack folder…", self._pack_add).pack(side="left", padx=8)
+        self._button(btns, "Remove", self._pack_remove).pack(side="left")
 
-        btns = ttk.Frame(f)
-        btns.pack(fill="x")
-        ttk.Button(btns, text="Use selected", style="Accent.TButton",
-                   command=self._pack_use).pack(side="left")
-        ttk.Button(btns, text="Add pack folder…", command=self._pack_add).pack(side="left", padx=6)
-        ttk.Button(btns, text="Remove", command=self._pack_remove).pack(side="left")
-        btns2 = ttk.Frame(f)
-        btns2.pack(fill="x", pady=(6, 0))
-        ttk.Button(btns2, text="Export current sound as pack…",
-                   command=self._pack_export).pack(side="left")
-        ttk.Button(btns2, text="Open packs folder",
-                   command=lambda: open_folder(PACKS_DIR)).pack(side="left", padx=6)
-        return f
+        self.pack_frame = ctk.CTkScrollableFrame(tab, fg_color=CARD, corner_radius=14,
+                                                 scrollbar_button_color=CARD_HI)
+        self.pack_frame.pack(fill="both", expand=True)
+        self._pack_sel: int | None = None
+        self._pack_rows: list[ctk.CTkButton] = []
 
     # ------------------------------------------------------------ profiles
 
@@ -297,35 +325,64 @@ class App:
         return found
 
     def _refresh_profiles(self):
-        self._profile_keys: dict[str, str] = {}
-        for name in PRESETS:
-            self._profile_keys[name] = name
+        self._profile_keys: dict[str, str] = {name: name for name in PRESETS}
         for name in self.settings.custom_profiles:
-            self._profile_keys[f"[Custom] {name}"] = f"custom:{name}"
+            self._profile_keys[f"★ {name}"] = f"custom:{name}"
         self._pack_paths = self._pack_folders()
         for p in self._pack_paths:
-            self._profile_keys[f"[Pack] {packs.pack_name(p)}"] = f"pack:{p}"
+            self._profile_keys[f"♪ {packs.pack_name(p)}"] = f"pack:{p}"
         labels = list(self._profile_keys)
-        self.profile_box["values"] = labels
-        self.base_box["values"] = [l for l in labels if not l.startswith("[Pack]")]
+        self.profile_menu.configure(values=labels)
+        self.base_menu.configure(values=[l for l in labels if not l.startswith("♪")])
         current = next((l for l, k in self._profile_keys.items() if k == self.settings.profile), None)
         self.profile_var.set(current or labels[0])
+        self._rebuild_pack_rows()
 
-        self.pack_list.delete(0, "end")
-        for p in self._pack_paths:
-            self.pack_list.insert("end", f"{packs.pack_name(p)}   —   {p}")
+    def _rebuild_pack_rows(self):
+        for w in self._pack_rows:
+            w.destroy()
+        self._pack_rows = []
+        self._pack_sel = None
+        if not self._pack_paths:
+            lbl = ctk.CTkLabel(self.pack_frame, text="No sound packs yet.", font=_font(12),
+                               text_color=MUTED)
+            lbl.pack(pady=20)
+            self._pack_rows.append(lbl)
+            return
+        for i, p in enumerate(self._pack_paths):
+            b = ctk.CTkButton(self.pack_frame, text=f"♪  {packs.pack_name(p)}", anchor="w",
+                              height=38, corner_radius=10, font=_font(13), fg_color="transparent",
+                              hover_color=CARD_HI, text_color=FG,
+                              command=lambda i=i: self._select_pack(i))
+            b.pack(fill="x", padx=6, pady=2)
+            b.bind("<Double-Button-1>", lambda _e, i=i: (self._select_pack(i), self._pack_use()))
+            self._pack_rows.append(b)
+
+    def _select_pack(self, i: int):
+        self._pack_sel = i
+        for j, b in enumerate(self._pack_rows):
+            b.configure(fg_color=ACCENT_DIM if j == i else "transparent",
+                        text_color=ACCENT if j == i else FG)
+        self._status(str(self._pack_paths[i]))
 
     def _choose_profile(self, preview=True):
-        key = self._profile_keys[self.profile_var.get()]
-        try:
-            self.clacky.load_profile(key)
-        except Exception as e:
-            messagebox.showerror("Clacky", f"Could not load that sound:\n{e}")
-            return
-        self.status.set(f"Using: {self.profile_var.get()}")
-        self._save_soon()
-        if preview:
-            self.clacky.preview()
+        label = self.profile_var.get()
+        key = self._profile_keys[label]
+        self._load_async(key, label, preview)
+
+    def _load_async(self, key: str, label: str, preview: bool):
+        """Render the sound bank in the background so the window never stutters."""
+        self._loading += 1
+        token = self._loading
+        self._status(f"Loading {label}…")
+
+        def work():
+            try:
+                self.clacky.load_profile(key)
+                self._events.put(("loaded", (token, label, preview)))
+            except Exception as e:
+                self._events.put(("error", f"Could not load that sound:\n{e}"))
+        threading.Thread(target=work, daemon=True).start()
 
     # ------------------------------------------------------------ designer
 
@@ -335,28 +392,33 @@ class App:
             setattr(p, k, float(v.get()))
         return p
 
+    def _set_designer(self, p: SwitchProfile):
+        for name, *_ in DESIGNER_FIELDS:
+            self.dvars[name].set(getattr(p, name))
+
     def _designer_load(self):
         key = self._profile_keys.get(self.base_var.get(), self.base_var.get())
         p = self.clacky.profile_for(key)
         if not p:
             return
-        for k, v in self.dvars.items():
-            v.set(getattr(p, k))
+        self._set_designer(p)
         if key.startswith("custom:"):
             self.dname.set(key[7:])
         self._designer_audition()
 
     def _designer_random(self):
+        p = SwitchProfile()
         for name, _label, lo, hi, _fmt in DESIGNER_FIELDS:
             val = random.uniform(lo, hi)
             if name in ("metallic", "spring"):
                 val = val if random.random() < 0.25 else 0.0
-            self.dvars[name].set(val)
+            setattr(p, name, val)
+        self._set_designer(p)
         self._designer_audition()
 
     def _designer_audition(self):
         p = self._designer_profile()
-        self.status.set("Auditioning your designer sound (type anywhere to hear it).")
+        self._status("Auditioning your designer sound (type anywhere to hear it).")
 
         def work():  # rendering takes a moment; keep the window responsive
             self.clacky.use_profile_object(p)
@@ -368,8 +430,7 @@ class App:
         self.settings.custom_profiles[p.name] = p.to_dict()
         self.settings.profile = f"custom:{p.name}"
         self._refresh_profiles()
-        self._choose_profile(preview=False)
-        self.status.set(f"Saved and using custom switch “{p.name}”.")
+        self._load_async(self.settings.profile, f"★ {p.name}", preview=False)
 
     def _designer_delete(self):
         name = self.dname.get().strip()
@@ -379,18 +440,17 @@ class App:
                 self.settings.profile = next(iter(PRESETS))
             self._refresh_profiles()
             self._choose_profile(preview=False)
-            self.status.set(f"Deleted “{name}”.")
+            self._status(f"Deleted “{name}”.")
 
     # ------------------------------------------------------------ packs
 
     def _selected_pack(self) -> Path | None:
-        sel = self.pack_list.curselection()
-        return self._pack_paths[sel[0]] if sel else None
+        return self._pack_paths[self._pack_sel] if self._pack_sel is not None else None
 
     def _pack_use(self):
         p = self._selected_pack()
         if p:
-            self.profile_var.set(f"[Pack] {packs.pack_name(p)}")
+            self.profile_var.set(f"♪ {packs.pack_name(p)}")
             self._choose_profile()
 
     def _pack_add(self):
@@ -420,28 +480,54 @@ class App:
                                           "Delete its folder there to remove it.")
 
     def _pack_export(self):
-        name = self.profile_var.get().replace("[Custom] ", "").replace("[Pack] ", "")
-        default = PACKS_DIR / name.replace(" ", "-").lower()
+        name = self.profile_var.get().lstrip("★♪ ").strip()
+        slug = name.replace(" ", "-").lower()
         d = filedialog.askdirectory(title="Export to which folder? (Cancel = packs folder)",
                                     initialdir=str(PACKS_DIR.parent))
-        target = Path(d) / name.replace(" ", "-").lower() if d else default
+        target = Path(d) / slug if d else PACKS_DIR / slug
         packs.export_bank(self.clacky.bank, target, self.clacky.engine.samplerate, f"{name} (copy)")
         self._refresh_profiles()
-        self.status.set(f"Exported to {target}")
+        self._status(f"Exported to {target}")
         open_folder(target)
 
     # ------------------------------------------------------------ misc
 
+    def _status(self, text: str):
+        self.status_var.set(text)
+
     def _toggle(self):
-        self.settings.enabled = not self.settings.enabled
+        self.settings.enabled = bool(self.on_var.get())
         self._update_toggle()
         self._save_soon()
 
     def _update_toggle(self):
         on = self.settings.enabled
-        self.toggle_btn.configure(text="ON" if on else "OFF", bg=ACCENT if on else OFF,
-                                  fg=BG if on else FG, activebackground=ACCENT if on else OFF)
-        self.status.set("Listening to your keyboard. Type anywhere!" if on else "Muted.")
+        self.on_var.set(on)
+        self.on_switch.configure(text="Sound on" if on else "Muted",
+                                 text_color=FG if on else MUTED)
+        self._status("Listening to your keyboard. Type anywhere!" if on else "Muted.")
+
+    def _pulse(self):
+        """Light the header dot on a keystroke, then let it fade out smoothly."""
+        self._glow = 1.0
+        if self._glow_job is None:
+            self._fade_glow()
+
+    def _fade_glow(self):
+        self.dot.configure(fg_color=_mix(CARD_HI, ACCENT, self._glow))
+        if self._glow > 0.01:
+            self._glow *= 0.82
+            self._glow_job = self.root.after(16, self._fade_glow)
+        else:
+            self._glow = 0.0
+            self.dot.configure(fg_color=CARD_HI)
+            self._glow_job = None
+
+    def _fade_in(self, a: float = 0.0):
+        a = min(1.0, a + 0.12)
+        self.root.attributes("-alpha", a)
+        if a < 1.0:
+            self.root.after(16, self._fade_in, a)
 
     def _poll(self):
         try:
@@ -450,9 +536,20 @@ class App:
                 if kind == "toggle":
                     self._update_toggle()
                     self._save_soon()
+                elif kind == "key":
+                    self._pulse()
+                elif kind == "loaded":
+                    token, label, preview = val
+                    if token == self._loading:  # ignore results from older clicks
+                        self._status(f"Using: {label}")
+                        self._save_soon()
+                        if preview:
+                            self.clacky.preview()
+                elif kind == "error":
+                    messagebox.showerror("Clacky", val)
         except queue.Empty:
             pass
-        self.root.after(100, self._poll)
+        self.root.after(30, self._poll)
 
     def _save_soon(self):
         if self._save_job:

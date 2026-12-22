@@ -1,3 +1,4 @@
 numpy>=1.24
 sounddevice>=0.4.6
 pynput>=1.7.6
+customtkinter>=5.2

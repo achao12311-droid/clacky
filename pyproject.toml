@@ -9,7 +9,7 @@ description = "Mechanical keyboard sounds for any keyboard"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = ["numpy>=1.24", "sounddevice>=0.4.6", "pynput>=1.7.6"]
+dependencies = ["numpy>=1.24", "sounddevice>=0.4.6", "pynput>=1.7.6", "customtkinter>=5.2"]
 
 [project.gui-scripts]
 clacky = "clacky.__main__:main"
