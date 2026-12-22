@@ -26,7 +26,7 @@ Can't afford a $200 custom board? Get the *thock* anyway. Clacky runs in the bac
 You need **Python 3.10+**.
 
 ```bash
-git clone https://github.com/<your-username>/clacky.git
+git clone https://github.com/achao12311-droid/clacky.git
 cd clacky
 pip install -r requirements.txt
 python -m clacky
