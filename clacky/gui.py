@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import queue
 import random
+import shutil
 import subprocess
 import sys
 import threading
@@ -117,7 +118,7 @@ class App:
 
     def _slider(self, parent, label, value, lo, hi, fmt, on_change=None, on_release=None):
         row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(8, 2))
+        row.pack(fill="x", padx=16, pady=(6, 0))
         top = ctk.CTkFrame(row, fg_color="transparent")
         top.pack(fill="x")
         ctk.CTkLabel(top, text=label, font=_font(13), text_color=FG).pack(side="left")
@@ -178,6 +179,12 @@ class App:
         ctk.CTkLabel(right, text=f"{TOGGLE_HINT} toggles anywhere", font=_font(11),
                      text_color=MUTED).pack(anchor="e", pady=(2, 0))
 
+        # packed before the tabs so it always keeps its place at the bottom
+        self.status_var = tk.StringVar(value="Listening to your keyboard. Type anywhere!")
+        ctk.CTkLabel(self.root, textvariable=self.status_var, font=_font(12),
+                     text_color=MUTED, anchor="w").pack(side="bottom", fill="x", padx=22,
+                                                        pady=(0, 12))
+
         tabs = ctk.CTkTabview(
             self.root, fg_color="transparent", corner_radius=14,
             segmented_button_fg_color=CARD, segmented_button_selected_color="#4a3a22",
@@ -192,9 +199,6 @@ class App:
         self._packs_tab(tabs.add("Sound Packs"))
         self.tabs = tabs
 
-        self.status_var = tk.StringVar(value="Listening to your keyboard. Type anywhere!")
-        ctk.CTkLabel(self.root, textvariable=self.status_var, font=_font(12),
-                     text_color=MUTED, anchor="w").pack(fill="x", padx=22, pady=(0, 12))
 
     def _sound_tab(self, tab):
         s = self.settings
@@ -223,6 +227,9 @@ class App:
                      lambda v: (setattr(s, "pitch_variation", v), self._save_soon()))
         self._slider(c, "Loudness randomness", s.volume_variation, 0, 1, "{:.0%}",
                      lambda v: (setattr(s, "volume_variation", v), self._save_soon()))
+        self._slider(c, "Tone randomness (each click a bit brighter or duller)",
+                     s.tone_variation, 0, 1, "{:.0%}",
+                     lambda v: (setattr(s, "tone_variation", v), self._save_soon()))
         c.winfo_children()[0].pack_configure(pady=(14, 2))
         c.winfo_children()[-1].pack_configure(pady=(8, 16))
 
@@ -236,11 +243,6 @@ class App:
         c.winfo_children()[0].pack_configure(pady=(14, 7))
         c.winfo_children()[-1].pack_configure(pady=(7, 14))
 
-        t = ctk.CTkTextbox(tab, height=80, corner_radius=14, fg_color=CARD,
-                           text_color=FG, font=ctk.CTkFont(family="Consolas", size=14),
-                           border_spacing=10, wrap="word")
-        t.pack(fill="both", expand=True)
-        t.insert("1.0", "Try it out: type here, or anywhere else…")
 
     def _designer_tab(self, tab):
         ctk.CTkLabel(tab, text="Build your own switch. Let go of a slider to hear it.",
@@ -285,11 +287,12 @@ class App:
         c = self._card(tab)
         info = ctk.CTkLabel(c, justify="left", anchor="w", font=_font(12), text_color=MUTED,
                             wraplength=460, text=(
-            "Use your own recordings! A sound pack is a folder of WAV files. Put press "
-            "sounds in key/ (and optionally space/, enter/, backspace/, mod/). Files "
-            "starting with \"up\" are key-release sounds. A flat folder of WAVs works too.\n\n"
-            "Tip: export a built-in sound as a pack to get a ready-made template, "
-            "then swap in your own files."))
+            "Use real recordings! Mechvibes sound packs (recorded by the community "
+            "from real keyboards, often one sound per key) work as they are: "
+            "import the downloaded .zip.\n\n"
+            "Or make your own: a folder of WAV/OGG/MP3/FLAC files. Put press sounds "
+            "in key/ (and optionally space/, enter/, backspace/, mod/). Files starting "
+            "with \"up\" are key-release sounds. Export a built-in sound to get a template."))
         info.pack(fill="x", padx=16, pady=14)
         # CTk scales wraplength by the DPI factor, so undo that for the real pixel width
         c.bind("<Configure>", lambda e: info.configure(wraplength=max(
@@ -303,7 +306,8 @@ class App:
         btns = ctk.CTkFrame(tab, fg_color="transparent")
         btns.pack(side="bottom", fill="x", pady=(10, 0))
         self._button(btns, "Use selected", self._pack_use, primary=True).pack(side="left")
-        self._button(btns, "Add pack folder…", self._pack_add).pack(side="left", padx=8)
+        self._button(btns, "Import .zip…", self._pack_import).pack(side="left", padx=(8, 0))
+        self._button(btns, "Add folder…", self._pack_add).pack(side="left", padx=8)
         self._button(btns, "Remove", self._pack_remove).pack(side="left")
 
         self.pack_frame = ctk.CTkScrollableFrame(tab, fg_color=CARD, corner_radius=14,
@@ -467,6 +471,26 @@ class App:
         self._refresh_profiles()
         self._save_soon()
 
+    def _pack_import(self):
+        z = filedialog.askopenfilename(title="Choose a downloaded sound pack",
+                                       filetypes=[("Sound pack", "*.zip"), ("All files", "*.*")])
+        if not z:
+            return
+        self._status("Importing…")
+
+        def work():
+            dest = None
+            try:
+                PACKS_DIR.mkdir(parents=True, exist_ok=True)
+                dest = packs.import_zip(Path(z), PACKS_DIR)
+                packs.load_pack(dest, self.clacky.engine.samplerate)  # make sure it plays
+                self._events.put(("imported", dest))
+            except Exception as e:
+                if dest is not None:
+                    shutil.rmtree(dest, ignore_errors=True)
+                self._events.put(("error", f"Could not import that pack:\n{e}"))
+        threading.Thread(target=work, daemon=True).start()
+
     def _pack_remove(self):
         p = self._selected_pack()
         if p is None:
@@ -545,6 +569,10 @@ class App:
                         self._save_soon()
                         if preview:
                             self.clacky.preview()
+                elif kind == "imported":
+                    self._refresh_profiles()
+                    self.profile_var.set(f"♪ {packs.pack_name(val)}")
+                    self._choose_profile()
                 elif kind == "error":
                     messagebox.showerror("Clacky", val)
         except queue.Empty:

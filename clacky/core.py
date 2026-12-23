@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import random
 import threading
+import time
+import zlib
 from pathlib import Path
 from typing import Callable
 
@@ -29,6 +31,9 @@ class Clacky:
         self.on_toggle: Callable[[bool], None] | None = None
         self.on_key: Callable[[], None] | None = None  # fired on every audible key press
         self.listener_error: str | None = None
+        self._last_pick: dict[tuple, int] = {}  # never play the same sample twice in a row
+        self._last_press = 0.0
+        self._preset_cache: dict[str, dict] = {}
         self.load_profile(settings.profile)
 
     # ------------------------------------------------------------ profiles
@@ -45,6 +50,10 @@ class Clacky:
         sr = self.engine.samplerate
         if key.startswith("pack:"):
             bank = packs.load_pack(Path(key[5:]), sr)
+        elif key in PRESETS:
+            # built-in sounds never change, so switching back to one is instant
+            bank = self._preset_cache.get(key) or build_bank(PRESETS[key], sr)
+            self._preset_cache[key] = bank
         else:
             p = self.profile_for(key) or PRESETS["Clicky Blue"]
             bank = build_bank(p, sr)
@@ -57,34 +66,71 @@ class Clacky:
 
     # ------------------------------------------------------------ playback
 
-    def play(self, cat: str = "key", up: bool = False, pan: float = 0.0, tone: float = 1.0):
+    def _pick(self, sounds: list, slot: tuple, home: str | None) -> "object":
+        """Choose a sample: varied, but never the same one twice in a row.
+
+        Each key mostly draws from its own "home" share of the samples, so a key
+        keeps a consistent character (like a real board) while never repeating.
+        """
+        n = len(sounds)
+        if n == 1:
+            return sounds[0]
+        idx = list(range(n))
+        if home and n >= 6 and random.random() < 0.7:
+            h = zlib.crc32(home.encode()) % 3
+            idx = [i for i in idx if i % 3 == h]
+        last = self._last_pick.get(slot)
+        choices = [i for i in idx if i != last] or [i for i in range(n) if i != last]
+        i = random.choice(choices)
+        self._last_pick[slot] = i
+        return sounds[i]
+
+    def play(self, cat: str = "key", up: bool = False, pan: float = 0.0, tone: float = 1.0,
+             key: str | None = None, force: float = 1.0, bright: float = 0.0):
+        """Play one stroke. key: physical key name (real recordings can have a
+        sample per key). force: how hard it was hit (typing-speed dynamics)."""
         s = self.settings
-        sounds = self.bank.get(cat, {}).get("up" if up else "down") or []
+        d = "up" if up else "down"
+        per_key = self.bank.get("keys", {}).get(key, {}).get(d) if key else None
+        sounds = per_key or self.bank.get(cat, {}).get(d) or []
         if not sounds:
             return
-        snd = random.choice(sounds)
+        snd = self._pick(sounds, (key or cat, d), None if per_key else key)
         pitch = 2 ** (s.pitch / 12) * tone
         pitch *= 1 + random.uniform(-1, 1) * 0.06 * s.pitch_variation
-        gain = 1 - random.uniform(0, 1) * 0.5 * s.volume_variation
-        self.engine.play(snd, gain=gain, pan=pan * 0.6 if s.stereo else 0.0, pitch=pitch)
+        gain = (1 - random.uniform(0, 1) * 0.5 * s.volume_variation) * force
+        bright = bright + (force - 1) * 0.8 + random.uniform(-1, 1) * 0.45 * s.tone_variation
+        self.engine.play(snd, gain=gain, pan=pan * 0.6 if s.stereo else 0.0, pitch=pitch,
+                         bright=max(-0.9, min(1.2, bright)))
+
+    def _force(self) -> float:
+        """Fast typists hit keys lighter; the first key after a pause lands harder."""
+        now = time.monotonic()
+        dt = now - self._last_press
+        self._last_press = now
+        if dt < 0.09:
+            return random.uniform(0.82, 0.92)
+        if dt > 0.8:
+            return random.uniform(1.02, 1.1)
+        return random.uniform(0.93, 1.02)
 
     def preview(self, text: str = "clack clack"):
         """Play a little typing burst so the user can hear the current sound."""
         def run():
-            import time
             for ch in text:
                 cat = "space" if ch == " " else "key"
-                pan = keymap.position(keyboard.KeyCode.from_char(ch)) if ch != " " else 0
-                self.play(cat, pan=pan)
+                k = keyboard.Key.space if ch == " " else keyboard.KeyCode.from_char(ch)
+                pan, name = keymap.position(k), keymap.phys_name(k)
+                self.play(cat, pan=pan, key=name, force=self._force(), bright=keymap.key_bright(k))
                 time.sleep(random.uniform(0.06, 0.13))
                 if self.settings.key_release:
-                    self.play(cat, up=True, pan=pan)
+                    self.play(cat, up=True, pan=pan, key=name)
                 time.sleep(random.uniform(0.02, 0.06))
             time.sleep(0.15)
-            self.play("enter")
+            self.play("enter", key="enter", force=1.05)
             time.sleep(0.12)
             if self.settings.key_release:
-                self.play("enter", up=True)
+                self.play("enter", up=True, key="enter")
         threading.Thread(target=run, daemon=True).start()
 
     def set_volume(self, v: float):
@@ -124,7 +170,8 @@ class Clacky:
             return
         if not self.settings.enabled or (repeat and not self.settings.repeat):
             return
-        self.play(keymap.category(key), pan=keymap.position(key), tone=keymap.key_tone(key))
+        self.play(keymap.category(key), pan=keymap.position(key), tone=keymap.key_tone(key),
+                  key=keymap.phys_name(key), force=self._force(), bright=keymap.key_bright(key))
         if self.on_key:
             self.on_key()
 
@@ -134,4 +181,5 @@ class Clacky:
         self._down.discard(kid)
         if self.settings.enabled and self.settings.key_release and was_down:
             self.play(keymap.category(key), up=True, pan=keymap.position(key),
-                      tone=keymap.key_tone(key))
+                      tone=keymap.key_tone(key), key=keymap.phys_name(key),
+                      bright=keymap.key_bright(key))

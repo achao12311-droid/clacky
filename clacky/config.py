@@ -19,6 +19,7 @@ class Settings:
     pitch: float = 0.0  # semitones, -12..12
     pitch_variation: float = 0.35  # 0..1 random pitch spread per keystroke
     volume_variation: float = 0.25  # 0..1 random loudness spread per keystroke
+    tone_variation: float = 0.5  # 0..1 random brightness spread per keystroke
     key_release: bool = True  # play a sound when keys come back up
     stereo: bool = True  # pan by key position (left keys left, right keys right)
     repeat: bool = False  # click again while a key is held (auto-repeat)

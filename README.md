@@ -10,12 +10,15 @@ Can't afford a $200 custom board? Get the *thock* anyway. Clacky runs in the bac
 - **Works everywhere:** listens to your keyboard system-wide, so you get sounds in your browser, editor, Discord, games and so on.
 - **9 built-in switch sounds:** Clicky Blue, Tactile Brown, Linear Red, Deep Thock, Creamy Lubed, Poppy Marble, Buckling Spring, Typewriter (with a carriage-return *ding*), and Silent.
 - **Switch Designer:** build your own sound with sliders for click, tactile bump, thock depth, brightness, metal ring, spring ping, stabilizer rattle and more, then save it.
-- **Custom sound packs:** drop in your own WAV recordings.
+- **Real recordings:** import community **Mechvibes** sound packs (`.zip`), recorded from real keyboards, often with a different sound for every key. Or use your own WAV/OGG/MP3/FLAC recordings.
 - **Feels real:**
   - spacebar, enter and backspace sound bigger, with stabilizer rattle
   - separate press and release sounds
   - stereo panning: keys on the left sound like they're on the left
-  - every key has its own slight tone, plus random variation so it never sounds robotic
+  - no two clicks are the same: each press is rendered with its own random "performance" (how hard you hit, off-centre wobble where the keycap lands twice, stem scratch, case boom), 12 variations per key type
+  - the same sample is never played twice in a row, and each click gets a random brightness on top
+  - every key has its own fixed tone and brightness, like keys sitting in different spots on a real plate
+  - typing dynamics: fast bursts are lighter, and the first key after a pause lands harder
   - holding a key doesn't machine-gun clicks (unless you turn that on)
 - **Volume, pitch and randomness controls**
 - **Smooth, modern UI:** rounded dark theme, a light that glows on every keystroke, and sounds load in the background so the window never freezes
@@ -58,7 +61,7 @@ clacky
 
 1. Pick a sound from **Sound profile** and hit **▶ Preview**.
 2. Type anywhere. That's it.
-3. Tweak **Volume**, **Pitch** and the **randomness** sliders to taste.
+3. Tweak **Volume**, **Pitch** and the **randomness** sliders (pitch, loudness, tone) to taste.
 4. Press **Ctrl + Alt + K** (or the ON/OFF button) to mute or unmute without opening the window.
 
 ### Design your own switch
@@ -81,9 +84,33 @@ Open the **Switch Designer** tab, choose a starting sound, and drag the sliders.
 | Release volume | How loud keys are when they come back up |
 | Room / desk echo | A small amount of desk/room reverb |
 
-### Use your own recordings (sound packs)
+### Real recordings (sound packs)
 
-A sound pack is just a folder of **WAV** files (8/16/24/32-bit PCM, any sample rate, mono or stereo):
+Synthesized sounds are nice, but nothing beats a recording of a real board. Open the **Sound Packs** tab.
+
+#### Mechvibes packs
+
+[Mechvibes](https://github.com/hainguyents13/mechvibes) is a popular open-source app, and its community has recorded hundreds of real keyboards as sound packs. Clacky reads those packs directly. Download a pack `.zip` and click **Import .zip…**. Both pack styles work:
+
+- **single**: one recording, with a slice of it for every key. Each key sounds like *that key* on the real board.
+- **multi**: one file per key, including `-up` release sounds and `click{1-5}.ogg`-style random picks.
+
+Packs without release sounds get one made automatically from the press: shorter, quieter and higher, like a real key-up.
+
+#### Where to find real keyboard recordings
+
+| Source | What it is | License |
+|---|---|---|
+| Mechvibes community packs (see the [Mechvibes repo](https://github.com/hainguyents13/mechvibes)) | Hundreds of recorded keyboards and switches, ready to import | Set by each pack's author |
+| [OpenGameArt: single key press sounds](https://opengameart.org/content/single-key-press-sounds) | Individual key presses cut from real recordings | CC0 (public domain) |
+| [OpenGameArt: Keyboard Typing](https://opengameart.org/content/keyboard-typing) | Separate key press files | CC-BY-SA 4.0 |
+| [Freesound: "mechanical keyboard"](https://freesound.org/search/?q=mechanical+keyboard) | Lots of raw typing recordings to cut up | Varies per sound |
+
+Using a pack yourself is fine. If you want to share or redistribute one, check its license first.
+
+#### Make your own pack
+
+A Clacky pack is just a folder of audio files: **WAV**, **OGG**, **MP3** or **FLAC**, any sample rate, mono or stereo:
 
 ```
 my-pack/
@@ -98,9 +125,9 @@ my-pack/
 └── mod/             optional (shift, ctrl, alt, tab, esc…)
 ```
 
-A flat folder of WAVs also works: every file is used as a key press.
+A flat folder of audio files also works: every file is used as a key press.
 
-Put packs in `~/.clacky/packs/` (the **Open packs folder** button takes you there) or add any folder with **Add pack folder…**.
+Put packs in `~/.clacky/packs/` (the **Open packs folder** button takes you there) or add any folder with **Add folder…**.
 
 **Tip:** pick a built-in sound and click **Export current sound as pack…** to get a ready-made folder with the right layout. Then replace the files with your own.
 
@@ -119,7 +146,14 @@ Each keystroke is synthesized from scratch with NumPy (see [`clacky/synth.py`](c
 - a tiny convolution reverb adds the **desk**
 - everything is soft-saturated with `tanh` for punch
 
-Sounds are pre-rendered in several variations when you pick a profile. At play time they're pitch-shifted, panned and mixed in a low-latency audio callback (WASAPI on Windows).
+Real typing is never perfectly repeatable, so every rendered stroke also rolls a random *performance*:
+
+- **strike force:** harder presses are louder and brighter, with an earlier bottom-out
+- **off-centre presses:** the keycap wobbles and its other side lands a few milliseconds later
+- **stem scratch:** a faint rub while the key travels down
+- **case boom:** a low resonance under the keycap. The "thock" lives below about 500 Hz and the "clack" above about 2 kHz.
+
+Sounds are pre-rendered as 12 variations per key type when you pick a profile. At play time each one is pitch-shifted, given a random brightness tilt (turning the clack band up or down), panned and mixed in a low-latency audio callback (WASAPI on Windows).
 
 ## Project layout
 
@@ -131,7 +165,7 @@ clacky/
 ├── engine.py     low-latency polyphonic mixer (sounddevice)
 ├── synth.py      sound synthesis + built-in presets
 ├── keymap.py     key → category / stereo position
-├── packs.py      WAV sound-pack loading & exporting
+├── packs.py      sound packs: Clacky + Mechvibes formats, zip import, export
 └── config.py     settings persistence
 ```
 

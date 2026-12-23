@@ -66,6 +66,33 @@ def _char_of(key) -> str | None:
     return None
 
 
+# left/right aliases that pynput reports differently per platform
+_CANON = {"shift_l": "shift", "ctrl_l": "ctrl", "alt_l": "alt", "cmd_l": "cmd",
+          "alt_gr": "alt_r"}
+_UNSHIFT = dict(zip('~!@#$%^&*()_+{}|:"<>?', "`1234567890-=[]\\;',./"))
+
+
+def phys_name(key) -> str:
+    """Name of the physical key, the same on every OS and shift state.
+
+    Printable keys give their unshifted character ("a", "1", ";"); other keys
+    give pynput's name with the left side as the default ("shift", "shift_r").
+    """
+    if isinstance(key, Key):
+        return _CANON.get(key.name, key.name)
+    ch = _char_of(key)
+    if ch is not None:
+        return _UNSHIFT.get(ch, ch)
+    return key_id(key)
+
+
+def key_bright(key) -> float:
+    """A small fixed brightness offset per key: keys sit in different spots on
+    the plate and case, so some always sound a bit sharper than others."""
+    h = zlib.crc32(("b" + key_id(key)).encode()) % 1000 / 1000.0
+    return (h - 0.5) * 0.5
+
+
 def category(key) -> str:
     if isinstance(key, Key):
         name = key.name

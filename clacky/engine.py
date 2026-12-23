@@ -35,6 +35,20 @@ class _Voice:
         self.pos = 0
 
 
+def tilt(mono: np.ndarray, amount: float, sr: int) -> np.ndarray:
+    """Brighten (amount > 0) or darken (amount < 0) a sound.
+
+    Splits the sound at roughly 3-4 kHz (where the "clack" lives; the "thock"
+    sits far below) and turns the top band up or down.
+    """
+    if abs(amount) < 1e-3 or len(mono) < 32:
+        return mono
+    taps = max(5, int(sr / 4000) | 1)
+    k = np.hanning(taps + 2)[1:-1]
+    low = np.convolve(mono, k / k.sum(), mode="same")
+    return (mono + amount * (mono - low)).astype(np.float32)
+
+
 class AudioEngine:
     def __init__(self):
         self.device, self.samplerate = _pick_output()
@@ -57,8 +71,10 @@ class AudioEngine:
         return s
 
     def play(self, mono: np.ndarray, gain: float = 1.0, pan: float = 0.0,
-             pitch: float = 1.0) -> None:
-        """Queue a sound. pan: -1 (left) .. 1 (right). pitch: playback-rate ratio."""
+             pitch: float = 1.0, bright: float = 0.0) -> None:
+        """Queue a sound. pan: -1 (left) .. 1 (right). pitch: playback-rate ratio.
+        bright: -1 (duller) .. 1 (sharper)."""
+        mono = tilt(mono, bright, self.samplerate)
         if pitch != 1.0 and len(mono) > 1:
             new_len = max(1, int(len(mono) / pitch))
             mono = np.interp(np.arange(new_len) * pitch, np.arange(len(mono)), mono)

@@ -9,6 +9,11 @@ audio files and no licensing worries. A keystroke is modelled as a mix of:
 * filtered noise (plastic-on-plastic contact),
 * optional extras: metal ring (typewriter), spring ping (buckling spring),
   stabilizer rattle (big keys).
+
+Real typing never sounds the same twice, so every rendered stroke also rolls a
+random "performance": how hard the key was hit (harder = brighter and louder),
+whether it was pressed off-centre (the keycap wobbles and lands twice), how
+much the stem scratches on the way down, and how much the hollow case booms.
 """
 
 from __future__ import annotations
@@ -84,11 +89,12 @@ PRESETS: dict[str, SwitchProfile] = {
 def _bandpass(x: np.ndarray, sr: int, lo: float, hi: float) -> np.ndarray:
     """Zero-phase Butterworth-shaped band-pass done in the frequency domain."""
     n = len(x)
-    spec = np.fft.rfft(x)
-    f = np.fft.rfftfreq(n, 1.0 / sr)
+    m = 1 << max(0, (n - 1).bit_length())  # power-of-two FFTs are far faster
+    spec = np.fft.rfft(x, m)
+    f = np.fft.rfftfreq(m, 1.0 / sr)
     f[0] = 1e-6
     gain = 1.0 / np.sqrt(1.0 + (lo / f) ** 4) / np.sqrt(1.0 + (f / hi) ** 4)
-    return np.fft.irfft(spec * gain, n)
+    return np.fft.irfft(spec * gain, m)[:n]
 
 
 def _env(t: np.ndarray, decay: float, attack: float = 0.0008) -> np.ndarray:
@@ -130,8 +136,14 @@ def synth_stroke(p: SwitchProfile, sr: int, category: str = "key",
     rng = np.random.default_rng(seed)
     fmul, dmul, rattle_add, gain = _CATEGORY_MOD.get(category, _CATEGORY_MOD["key"])
 
-    body_freq = p.body_freq * fmul
-    body_decay = p.body_decay * dmul
+    # this stroke's "performance": nobody presses a key the same way twice
+    strike = rng.uniform(0.72, 1.15)  # how hard the key bottoms out
+    bright = float(np.clip(p.brightness * rng.uniform(0.8, 1.2) + (strike - 1) * 0.3, 0, 1))
+    off_centre = rng.random() < 0.22  # keycap wobbles and lands twice
+    scratch = rng.uniform(0.0, 0.35) * (0.3 + p.noise)  # stem rubbing the housing
+
+    body_freq = p.body_freq * fmul * rng.uniform(0.96, 1.04) * (1 + 0.04 * (strike - 1))
+    body_decay = p.body_decay * dmul * rng.uniform(0.85, 1.15)
     if up:
         body_freq *= 1.35
         body_decay *= 0.55
@@ -144,9 +156,18 @@ def synth_stroke(p: SwitchProfile, sr: int, category: str = "key",
     out = np.zeros(n)
 
     # Clicky switches click *before* bottom-out; offset the impact a little.
-    impact = int(sr * (0.004 + 0.008 * p.click + 0.004 * p.bump) * rng.uniform(0.8, 1.2))
+    impact = int(sr * (0.004 + 0.008 * p.click + 0.004 * p.bump) * rng.uniform(0.7, 1.3)
+                 / strike)
     if up:
-        impact = int(sr * 0.002)
+        impact = int(sr * rng.uniform(0.001, 0.004))
+
+    # 0. stem scratch while the key travels down (quiet, before bottom-out)
+    if scratch > 0.02 and not up and impact > 8:
+        travel = np.zeros(n)
+        m = impact
+        sw = rng.standard_normal(m) * np.sin(np.linspace(0, np.pi, m)) ** 2
+        travel[:m] = _bandpass(sw, sr, 1500, 6000)
+        out += scratch * 0.18 * travel
 
     # 1. click transient
     if p.click > 0:
@@ -168,15 +189,23 @@ def synth_stroke(p: SwitchProfile, sr: int, category: str = "key",
             t, [body_freq, body_freq * 2.31, body_freq * 3.89, body_freq * 5.7],
             [1.0, 0.55, 0.28, 0.12],
             [body_decay, body_decay * 0.6, body_decay * 0.35, body_decay * 0.2], rng)
-        out += p.body * _delayed(modes, impact, n)
+        out += p.body * strike * _delayed(modes, impact, n)
+        # the hollow case booms a little under the keycap ("thock" lives below ~500 Hz)
+        boom = _modes(t, [body_freq * rng.uniform(0.38, 0.5)], [1.0],
+                      [body_decay * rng.uniform(1.2, 1.8)], rng)
+        out += p.body * rng.uniform(0.08, 0.22) * strike * _delayed(boom, impact, n)
 
     # 4. contact noise
     if p.noise > 0:
-        lo = 300 + 600 * p.brightness
-        hi = 1400 + 9000 * p.brightness ** 1.3
-        nz = rng.standard_normal(n) * _env(t, 0.004 + 0.006 * (1 - p.brightness), 0.0003)
+        lo = 300 + 600 * bright
+        hi = 1400 + 9000 * bright ** 1.3
+        nz = rng.standard_normal(n) * _env(t, 0.004 + 0.006 * (1 - bright), 0.0003)
         nz = _bandpass(nz, sr, lo, hi)
-        out += p.noise * 1.6 * _delayed(nz, impact, n)
+        out += p.noise * 1.6 * strike * _delayed(nz, impact, n)
+        if off_centre and not up:
+            # the other side of the keycap lands a few milliseconds later
+            second = impact + int(sr * rng.uniform(0.0015, 0.006))
+            out += p.noise * rng.uniform(0.35, 0.7) * _delayed(nz, second, n)
 
     # 5. metal ring (typebars, metal plates)
     if p.metallic > 0:
@@ -210,7 +239,8 @@ def synth_stroke(p: SwitchProfile, sr: int, category: str = "key",
         ir = rng.standard_normal(ir_n) * np.exp(-ir_t / 0.012)
         ir = _bandpass(ir, sr, 200, 5000)
         ir /= np.abs(ir).sum() + 1e-9
-        wet = np.convolve(out, ir)[:n] * 6
+        m = 1 << (n + ir_n - 1).bit_length()  # FFT convolution: much faster than direct
+        wet = np.fft.irfft(np.fft.rfft(out, m) * np.fft.rfft(ir, m), m)[:n] * 6
         out = out + p.room * wet
 
     # finish: fade out tail, soft-saturate, normalise
@@ -218,11 +248,11 @@ def synth_stroke(p: SwitchProfile, sr: int, category: str = "key",
     out[-fade:] *= np.linspace(1, 0, fade)
     peak = np.abs(out).max() + 1e-9
     out = np.tanh(out / peak * 1.4) / np.tanh(1.4)
-    level = gain * (p.upstroke if up else 1.0)
+    level = gain * (p.upstroke if up else 1.0) * (0.8 + 0.2 * strike)
     return (out * 0.8 * level).astype(np.float32)
 
 
-def build_bank(p: SwitchProfile, sr: int, variants: int = 6, seed: int = 1234) -> dict:
+def build_bank(p: SwitchProfile, sr: int, variants: int = 12, seed: int = 1234) -> dict:
     """Pre-render several variations of each key category.
 
     Returns {category: {"down": [arrays], "up": [arrays]}}.
