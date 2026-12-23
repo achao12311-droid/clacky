@@ -22,7 +22,11 @@ Can't afford a $200 custom board? Get the *thock* anyway. Clacky runs in the bac
 - **Global mute hotkey:** `Ctrl + Alt + K`
 - **No audio files bundled:** every built-in sound is synthesized live with code, so the sounds are 100% original and free to use.
 
-## Install
+## Download (Windows)
+
+Grab **`Clacky.exe`** from the [latest release](https://github.com/achao12311-droid/clacky/releases/latest) and double-click it. You don't need to install Python. Windows SmartScreen may warn about an unsigned app: click **More info → Run anyway**.
+
+## Install from source
 
 You need **Python 3.10+**.
 
