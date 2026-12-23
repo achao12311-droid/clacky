@@ -23,6 +23,7 @@ class Settings:
     key_release: bool = True  # play a sound when keys come back up
     stereo: bool = True  # pan by key position (left keys left, right keys right)
     repeat: bool = False  # click again while a key is held (auto-repeat)
+    minimize_to_tray: bool = True  # minimizing hides the window to the tray icon
     custom_profiles: dict = field(default_factory=dict)  # name -> SwitchProfile dict
     pack_paths: list = field(default_factory=list)  # extra sound-pack folders
 

@@ -26,9 +26,11 @@ jobs:
       - name: Build Clacky.exe
         run: |
           "from clacky.__main__ import main`nmain()" | Out-File -Encoding ascii launch.py
-          pyinstaller --noconfirm --onefile --windowed --name Clacky `
+          python -c "from clacky.tray import make_icon; make_icon(256).save('clacky.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+          pyinstaller --noconfirm --onefile --windowed --name Clacky --icon clacky.ico `
             --collect-data customtkinter --collect-all sounddevice `
             --hidden-import pynput.keyboard._win32 --hidden-import pynput.mouse._win32 `
+            --hidden-import pystray._win32 `
             launch.py
 
       - name: Upload build artifact

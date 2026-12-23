@@ -23,6 +23,7 @@ Can't afford a $200 custom board? Get the *thock* anyway. Clacky runs in the bac
 - **Volume, pitch and randomness controls**
 - **Smooth, modern UI:** rounded dark theme, a light that glows on every keystroke, and sounds load in the background so the window never freezes
 - **Global mute hotkey:** `Ctrl + Alt + K`
+- **Lives in the system tray:** minimize the window and Clacky keeps running as a tray icon. Click the icon to open it again, or right-click it to mute or quit. The icon turns grey while muted. You can turn this off on the Sound tab.
 - **No audio files bundled:** every built-in sound is synthesized live with code, so the sounds are 100% original and free to use.
 
 ## Download (Windows)
@@ -63,6 +64,7 @@ clacky
 2. Type anywhere. That's it.
 3. Tweak **Volume**, **Pitch** and the **randomness** sliders (pitch, loudness, tone) to taste.
 4. Press **Ctrl + Alt + K** (or the ON/OFF button) to mute or unmute without opening the window.
+5. Minimize the window to tuck Clacky into the system tray. It keeps clacking in the background.
 
 ### Design your own switch
 
@@ -165,6 +167,7 @@ clacky/
 ├── engine.py     low-latency polyphonic mixer (sounddevice)
 ├── synth.py      sound synthesis + built-in presets
 ├── keymap.py     key → category / stereo position
+├── tray.py       system tray icon + menu (pystray)
 ├── packs.py      sound packs: Clacky + Mechvibes formats, zip import, export
 └── config.py     settings persistence
 ```

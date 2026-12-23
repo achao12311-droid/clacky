@@ -16,9 +16,10 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 
 from . import packs
-from .config import PACKS_DIR, Settings
+from .config import APP_DIR, PACKS_DIR, Settings
 from .core import TOGGLE_HINT, Clacky
 from .synth import PRESETS, SwitchProfile
+from .tray import Tray, make_icon
 
 BG = "#16171b"
 CARD = "#212228"
@@ -82,6 +83,7 @@ class App:
         self._glow = 0.0
         self._glow_job = None
         self._loading = 0
+        self._closing = False
 
         try:
             self.clacky = Clacky(self.settings)
@@ -92,12 +94,15 @@ class App:
         self.clacky.on_key = lambda: self._events.put(("key", None))
         self.clacky.start()
 
+        self._set_window_icon()
+        self.tray = self._start_tray()
         self._build()
         self._refresh_profiles()
         self._update_toggle()
         if self.clacky.listener_error:
             self._status(f"Keyboard listener failed: {self.clacky.listener_error}")
         self.root.protocol("WM_DELETE_WINDOW", self._quit)
+        self.root.bind("<Unmap>", self._on_unmap, add="+")
         self.root.after(30, self._poll)
         self.root.after(60, self._fade_in)
 
@@ -204,9 +209,9 @@ class App:
         s = self.settings
         c = self._card(tab)
         ctk.CTkLabel(c, text="Sound profile", font=_font(13, "bold"),
-                     text_color=FG).pack(anchor="w", padx=16, pady=(14, 6))
+                     text_color=FG).pack(anchor="w", padx=16, pady=(12, 6))
         row = ctk.CTkFrame(c, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(0, 16))
+        row.pack(fill="x", padx=16, pady=(0, 14))
         self.profile_var = tk.StringVar()
         self.profile_menu = ctk.CTkOptionMenu(
             row, variable=self.profile_var, values=["…"], command=lambda _v: self._choose_profile(),
@@ -230,18 +235,19 @@ class App:
         self._slider(c, "Tone randomness (each click a bit brighter or duller)",
                      s.tone_variation, 0, 1, "{:.0%}",
                      lambda v: (setattr(s, "tone_variation", v), self._save_soon()))
-        c.winfo_children()[0].pack_configure(pady=(14, 2))
-        c.winfo_children()[-1].pack_configure(pady=(8, 16))
+        c.winfo_children()[0].pack_configure(pady=(10, 0))
+        c.winfo_children()[-1].pack_configure(pady=(6, 14))
 
         c = self._card(tab)
         for attr, text in [("key_release", "Play key-release sounds"),
                            ("stereo", "Stereo: sound comes from where the key is"),
-                           ("repeat", "Keep clicking while a key is held down")]:
+                           ("repeat", "Keep clicking while a key is held down"),
+                           ("minimize_to_tray", "Minimize to the system tray")]:
             sw, _ = self._switch(c, text, getattr(s, attr),
                                  lambda v, a=attr: (setattr(s, a, v), self._save_soon()))
-            sw.pack(anchor="w", padx=16, pady=7)
-        c.winfo_children()[0].pack_configure(pady=(14, 7))
-        c.winfo_children()[-1].pack_configure(pady=(7, 14))
+            sw.pack(anchor="w", padx=16, pady=4)
+        c.winfo_children()[0].pack_configure(pady=(12, 4))
+        c.winfo_children()[-1].pack_configure(pady=(4, 12))
 
 
     def _designer_tab(self, tab):
@@ -514,6 +520,61 @@ class App:
         self._status(f"Exported to {target}")
         open_folder(target)
 
+    # ------------------------------------------------------------ tray
+
+    def _set_window_icon(self):
+        try:
+            if sys.platform == "win32":
+                # CTk replaces iconphoto with its own logo on Windows; an .ico it keeps
+                APP_DIR.mkdir(parents=True, exist_ok=True)
+                ico = APP_DIR / "clacky.ico"
+                make_icon(256).save(ico, sizes=[(16, 16), (32, 32), (48, 48), (256, 256)])
+                self.root.iconbitmap(default=str(ico))
+            else:
+                from PIL import ImageTk
+                self._icon_img = ImageTk.PhotoImage(make_icon(64))
+                self.root.iconphoto(True, self._icon_img)
+        except Exception:
+            pass
+
+    def _start_tray(self) -> Tray | None:
+        """Tray callbacks arrive on the tray's thread, so they go through the queue."""
+        def later(fn):
+            return lambda: self._events.put(("call", fn))
+        try:
+            tray = Tray(lambda: self.settings.enabled, later(self._show_window),
+                        later(self._tray_toggle), later(self._quit))
+            tray.start()
+            return tray
+        except Exception as e:  # e.g. no tray support on this desktop
+            print(f"[clacky] no system tray: {e}")
+            return None
+
+    def _on_unmap(self, event):
+        if (event.widget is self.root and self.tray and self.settings.minimize_to_tray
+                and self.root.state() == "iconic"):
+            self.root.after(10, self._hide_to_tray)
+
+    def _hide_to_tray(self):
+        self.root.withdraw()
+        if not self.tray.told_user:
+            self.tray.told_user = True
+            self.tray.notify("Still clacking down here. Click the tray icon to open "
+                             "Clacky, or right-click it to mute or quit.")
+
+    def _show_window(self):
+        self.root.deiconify()
+        self.root.state("normal")
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self.root.after(200, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+
+    def _tray_toggle(self):
+        self.settings.enabled = not self.settings.enabled
+        self._update_toggle()
+        self._save_soon()
+
     # ------------------------------------------------------------ misc
 
     def _status(self, text: str):
@@ -529,6 +590,8 @@ class App:
         self.on_var.set(on)
         self.on_switch.configure(text="Sound on" if on else "Muted",
                                  text_color=FG if on else MUTED)
+        if getattr(self, "tray", None):
+            self.tray.refresh()
         self._status("Listening to your keyboard. Type anywhere!" if on else "Muted.")
 
     def _pulse(self):
@@ -573,6 +636,10 @@ class App:
                     self._refresh_profiles()
                     self.profile_var.set(f"♪ {packs.pack_name(val)}")
                     self._choose_profile()
+                elif kind == "call":
+                    val()
+                    if self._closing:
+                        return
                 elif kind == "error":
                     messagebox.showerror("Clacky", val)
         except queue.Empty:
@@ -585,6 +652,9 @@ class App:
         self._save_job = self.root.after(500, self.settings.save)
 
     def _quit(self):
+        self._closing = True
+        if self.tray:
+            self.tray.stop()
         self.settings.save()
         self.clacky.stop()
         self.root.destroy()
